@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+
+# Virtual env
+.venv/
+venv/
+
+# PyCharm
+.idea/
+
+# Benchmark outputs
+results/
+*.log
+ov_gpu_largealloc.json
+
+# Model weigts
+*.bin
+*.safetensors
+
+# OS
+Thumbs.db
