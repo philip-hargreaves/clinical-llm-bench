@@ -153,5 +153,13 @@ def models_dirs(config_path: Path = CONFIG_OPT):
         typer.echo(f"{d}{missing}")
 
 
+@app.command()
+def tui(config_path: Path = CONFIG_OPT):
+    """Launch the interactive model browser."""
+    from clinical_llm_bench.tui import ModelBrowser  # import here to keep other commands light
+
+    ModelBrowser(str(config_path)).run()
+
+
 if __name__ == "__main__":
     app()

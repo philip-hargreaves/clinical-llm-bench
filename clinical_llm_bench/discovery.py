@@ -12,12 +12,13 @@ OV_MARKER = "openvino_model.xml"  # a folder with this is an OpenVINO model
 
 
 class DiscoveredModel(BaseModel):
-    """A model found on disk. vocab/arch are None if config.json is missing/unreadable."""
+    """A model found on disk. Fields are None when the source file is missing/unreadable."""
 
     name: str
     path: str
     vocab: int | None = None
     arch: str | None = None
+    size_bytes: int | None = None  # openvino_model.bin weight size
 
 
 def scan(dirs: list[str]) -> list[DiscoveredModel]:
@@ -34,9 +35,22 @@ def scan(dirs: list[str]) -> list[DiscoveredModel]:
                 continue  # first match wins
             vocab, arch = _read_config(folder)
             found[folder.name] = DiscoveredModel(
-                name=folder.name, path=str(folder), vocab=vocab, arch=arch
+                name=folder.name,
+                path=str(folder),
+                vocab=vocab,
+                arch=arch,
+                size_bytes=_weights_size(xml),
             )
     return list(found.values())
+
+
+def _weights_size(xml: Path) -> int | None:
+    """Size of the weights file (openvino_model.bin) next to the .xml."""
+    bin_path = xml.with_suffix(".bin")
+    try:
+        return bin_path.stat().st_size if bin_path.is_file() else None
+    except OSError:
+        return None
 
 
 def read_vocab(model_path: str | Path) -> int | None:

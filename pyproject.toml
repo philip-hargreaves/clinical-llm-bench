@@ -17,6 +17,7 @@ dependencies = [
     "accelerate>=0.30",
     "datasets<4",   # lm-eval needs <4: datasets 4.x removed script-based loading (breaks medqa etc.)
     "pydantic>=2",
+    "textual>=0.50",
 ]
 
 # `bench` CLI command
