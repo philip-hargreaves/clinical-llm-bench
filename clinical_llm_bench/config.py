@@ -6,7 +6,7 @@ from pathlib import Path
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
-from clinical_llm_bench import discovery
+from clinical_llm_bench import discovery, state
 
 log = logging.getLogger(__name__)
 
@@ -80,7 +80,9 @@ def load(path: str | Path = "bench.yaml") -> BenchConfig:
         name: ModelConfig(name=name, **{**inherited, **entry})
         for name, entry in (raw.get("models") or {}).items()
     }
-    model_dirs = [str(d) for d in (raw.get("model_dirs") or [])]
+    # model_dirs = those in bench.yaml + those added via the TUI (state file), deduped
+    yaml_dirs = [str(d) for d in (raw.get("model_dirs") or [])]
+    model_dirs = list(dict.fromkeys(yaml_dirs + state.get_dirs(path)))
     if not models and not model_dirs:
         raise ValueError(f"{path}: need at least one of 'models' or 'model_dirs'")
 
