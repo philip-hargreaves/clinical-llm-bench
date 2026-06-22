@@ -18,8 +18,9 @@ results/
 *.log
 ov_gpu_largealloc.json
 
-# TUI-local state (added model_dirs)
+# TUI-local state (added model_dirs) and job history
 .bench-state.json
+.bench-jobs.json
 
 # Model weigts
 *.bin

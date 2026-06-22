@@ -1,11 +1,16 @@
-""" Benchmark job model and execution (UI-agnostic) """
+""" Benchmark job model, persistence, and the subprocess command for one run.
 
-import logging
-from dataclasses import dataclass, field
+A job runs as a child process (the `bench run` CLI), so it can be cancelled by
+terminating the process and a native crash can't take the TUI down with it.
+"""
+
+import json
+import sys
+from dataclasses import asdict, dataclass, field
 from enum import Enum
+from pathlib import Path
 
-import clinical_llm_bench.runners  # noqa: F401  (populate the runner registry)
-from clinical_llm_bench import config, registry, results
+JOBS_NAME = ".bench-jobs.json"
 
 
 class Status(str, Enum):
@@ -13,6 +18,8 @@ class Status(str, Enum):
     RUNNING = "running"
     DONE = "done"
     FAILED = "failed"
+    CANCELLED = "cancelled"
+    INTERRUPTED = "interrupted"  # was running/queued when the app last closed
 
 
 @dataclass
@@ -27,50 +34,54 @@ class Job:
     status: Status = Status.QUEUED
     detail: str = ""
     result_path: str | None = None
+    started_at: float | None = None
+    ended_at: float | None = None
     log: list[str] = field(default_factory=list)
 
 
-class _CallbackHandler(logging.Handler):
-    """Forward each log record's message to a callback (for the live log pane)."""
+def build_command(config_path: str, job: Job) -> list[str]:
+    """argv to run this job as a subprocess via the CLI."""
+    cmd = [
+        sys.executable, "-m", "clinical_llm_bench.cli", "run", job.model,
+        "--track", job.track,
+        "--tasks", job.tasks,
+        "--num-fewshot", str(job.num_fewshot),
+        "--config", config_path,
+        "--verbose",
+    ]
+    if job.device:
+        cmd += ["--device", job.device]
+    if job.batch is not None:
+        cmd += ["--batch", str(job.batch)]
+    return cmd
 
-    def __init__(self, cb):
-        super().__init__()
-        self.cb = cb
 
-    def emit(self, record: logging.LogRecord) -> None:
-        try:
-            self.cb(record.getMessage())
-        except Exception:
-            pass
+def _jobs_path(config_path: str) -> Path:
+    return Path(config_path).resolve().parent / JOBS_NAME
 
 
-def run_job(config_path: str, job: Job, log_cb) -> None:
-    """Execute one job end to end: resolve, run the track, save. Mutates `job`."""
-    job.status = Status.RUNNING
-    handler = _CallbackHandler(log_cb)
-    handler.setLevel(logging.INFO)
-    root = logging.getLogger()
-    prev_level = root.level
-    root.addHandler(handler)
-    if prev_level > logging.INFO:
-        root.setLevel(logging.INFO)
+def save_jobs(config_path: str, jobs: list[Job]) -> None:
+    data = []
+    for j in jobs:
+        d = asdict(j)
+        d["status"] = j.status.value
+        data.append(d)
+    _jobs_path(config_path).write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def load_jobs(config_path: str) -> list[Job]:
+    p = _jobs_path(config_path)
+    if not p.is_file():
+        return []
     try:
-        cfg = config.load(config_path)
-        model = config.get_model(cfg, job.model)
-        spec = job.tasks.split(",") if "," in job.tasks else job.tasks
-        tasks = config.resolve_tasks(cfg, spec)
-        batch = config.resolve_batch(cfg, model, job.batch)
-        device = job.device or cfg.device
-        job.detail = f"batch {batch}, running..."
-        res = registry.get(job.track).run(model, tasks, batch, device, job.num_fewshot)
-        path = results.save(res, cfg.results_dir, model.name, job.track)
-        job.result_path = str(path)
-        job.status = Status.DONE
-        job.detail = f"saved -> {path}"
-    except Exception as e:
-        job.status = Status.FAILED
-        job.detail = f"{type(e).__name__}: {e}"
-        log_cb(f"ERROR {e}")
-    finally:
-        root.removeHandler(handler)
-        root.setLevel(prev_level)
+        raw = json.loads(p.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return []
+    out = []
+    for d in raw:
+        status = Status(d.get("status", Status.INTERRUPTED.value))
+        if status in (Status.RUNNING, Status.QUEUED):
+            status = Status.INTERRUPTED  # the process didn't survive the restart
+        d["status"] = status
+        out.append(Job(**d))
+    return out

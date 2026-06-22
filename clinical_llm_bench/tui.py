@@ -1,5 +1,8 @@
 """ Textual TUI - Overview (discovery + jobs) and per-track config tabs (Knowledge, ...) """
 
+import os
+import subprocess
+import time
 from pathlib import Path
 
 from textual import work
@@ -37,6 +40,8 @@ _STATUS_GLYPH = {
     jobs.Status.RUNNING: "* running",
     jobs.Status.DONE: "done",
     jobs.Status.FAILED: "FAILED",
+    jobs.Status.CANCELLED: "cancelled",
+    jobs.Status.INTERRUPTED: "interrupted",
 }
 
 _TASK_NAMES = {"medqa_4options": "MedQA", "medmcqa": "MedMCQA", "pubmedqa": "PubMedQA"}
@@ -48,6 +53,15 @@ def _task_label(task: str) -> str:
     if task.startswith("mmlu_"):
         return "MMLU " + task[5:]
     return task
+
+
+def _elapsed(seconds: float) -> str:
+    s = int(seconds)
+    return f"{s // 60}:{s % 60:02d}"
+
+
+def _tasks_display(tasks: str) -> str:
+    return ", ".join(_task_label(t) for t in tasks.split(","))
 
 
 class AddDirScreen(ModalScreen):
@@ -84,6 +98,7 @@ class ModelBrowser(App):
     BINDINGS = [
         ("a", "add_dir", "Add dir"),
         ("d", "remove_dir", "Remove dir"),
+        ("c", "cancel_job", "Cancel job"),
         ("r", "rescan", "Rescan"),
         ("q", "quit", "Quit"),
     ]
@@ -110,9 +125,12 @@ class ModelBrowser(App):
         self.config_path = config_path
         self.dirs: list[str] = []
         self.model_names: list[str] = []  # parallel to the models table / model picker
+        self.model_vocab: dict[str, int | None] = {}
+        self._cfg: config.BenchConfig | None = None
         self.jobs: list[jobs.Job] = []
         self._job_id = 0
         self._worker_running = False
+        self._proc: subprocess.Popen | None = None
         self.displayed_job_id: int | None = None
 
     def compose(self) -> ComposeResult:
@@ -150,7 +168,11 @@ class ModelBrowser(App):
         jt = self.query_one("#jobs_table", DataTable)
         jt.cursor_type = "row"
         jt.add_columns("status", "model", "tasks", "detail")
+        self.jobs = jobs.load_jobs(self.config_path)
+        self._job_id = max((j.id for j in self.jobs), default=0)
         self.action_rescan()
+        self._refresh_jobs()
+        self.set_interval(1.0, self._tick)
 
     # -------------------------------------------------------------- Inventory
     def action_rescan(self) -> None:
@@ -178,6 +200,8 @@ class ModelBrowser(App):
 
         found = discovery.scan(cfg.model_dirs)
         self.model_names = [dm.name for dm in found]
+        self.model_vocab = {dm.name: dm.vocab for dm in found}
+        self._cfg = cfg
         for dm in found:
             arch = (dm.arch or "").replace("ForCausalLM", "") or "-"
             vocab = str(dm.vocab) if dm.vocab is not None else "?"
@@ -189,6 +213,7 @@ class ModelBrowser(App):
         model_list.add_options([Option(n) for n in self.model_names])
         if self.model_names:
             model_list.highlighted = 0
+            self._update_batch_hint(0)
 
         task_list = self.query_one("#k_tasks", SelectionList)
         task_list.clear_options()
@@ -220,6 +245,28 @@ class ModelBrowser(App):
         self.action_rescan()
 
     # ------------------------------------------------------------------ Launch
+    def on_option_list_option_highlighted(
+        self, event: OptionList.OptionHighlighted
+    ) -> None:
+        if event.option_list.id == "k_model":
+            self._update_batch_hint(event.option_index)
+
+    def _update_batch_hint(self, idx: int) -> None:
+        hint = self.query_one("#hint", Static)
+        if self._cfg is None or not (0 <= idx < len(self.model_names)):
+            return
+        vocab = self.model_vocab.get(self.model_names[idx])
+        if not vocab:
+            hint.update("Batch: blank = auto-safe, or type a number to override.")
+            return
+        cfg = self._cfg
+        safe = config.safe_batch(vocab, cfg.max_seq, cfg.alloc_cap_bytes)
+        cap_gb = cfg.alloc_cap_bytes / 1e9
+        hint.update(
+            f"Batch: blank = auto-safe = [b]{safe}[/] (largest under the "
+            f"{cap_gb:.0f} GB cap at seq {cfg.max_seq}). Higher needs GPU large-allocations."
+        )
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "queue":
             self._queue_knowledge()
@@ -245,14 +292,19 @@ class ModelBrowser(App):
             num_fewshot=int(fewshot) if fewshot.isdigit() else 0,
             device=device if device is not Select.BLANK else "",
             batch=int(batch_raw) if batch_raw.isdigit() else None,
+            detail="queued",
         )
         self.jobs.append(job)
+        self._save()
         self._refresh_jobs()
         self.notify(f"queued {job.model} ({len(tasks)} tasks)")
         self.query_one(TabbedContent).active = "overview"
         self._ensure_worker()
 
     # -------------------------------------------------------------------- Jobs
+    def _save(self) -> None:
+        jobs.save_jobs(self.config_path, self.jobs)
+
     def _ensure_worker(self) -> None:
         if not self._worker_running:
             self._worker_running = True
@@ -266,18 +318,68 @@ class ModelBrowser(App):
                 if job is None:
                     return
                 self.call_from_thread(self._job_started, job)
-                jobs.run_job(
-                    self.config_path,
-                    job,
-                    lambda line, j=job: self.call_from_thread(self._job_log, j, line),
-                )
-                self.call_from_thread(self._refresh_jobs)
+                self._run_subprocess(job)
+                self.call_from_thread(self._job_finished, job)
         finally:
             self._worker_running = False
 
+    def _run_subprocess(self, job: jobs.Job) -> None:
+        cmd = jobs.build_command(self.config_path, job)
+        env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+        self._proc = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, bufsize=1, env=env,
+        )
+        for line in self._proc.stdout:
+            line = line.rstrip()
+            if not line:
+                continue
+            if "Saved ->" in line:
+                job.result_path = line.split("Saved ->", 1)[1].strip()
+            self.call_from_thread(self._job_log, job, line)
+        self._proc.wait()
+        job._returncode = self._proc.returncode  # stash for _job_finished
+        self._proc = None
+
     def _job_started(self, job: jobs.Job) -> None:
+        job.status = jobs.Status.RUNNING
+        job.started_at = time.time()
+        job.detail = "running"
         self.displayed_job_id = job.id
         self.query_one("#job_log", RichLog).clear()
+        self._save()
+        self._refresh_jobs()
+
+    def _job_finished(self, job: jobs.Job) -> None:
+        job.ended_at = time.time()
+        rc = getattr(job, "_returncode", 1)
+        if job.status == jobs.Status.CANCELLED:
+            pass  # cancel already set the status
+        elif rc == 0:
+            job.status = jobs.Status.DONE
+            job.detail = f"saved -> {job.result_path}" if job.result_path else "done"
+        else:
+            job.status = jobs.Status.FAILED
+            job.detail = f"exit {rc}"
+        self._save()
+        self._refresh_jobs()
+
+    def action_cancel_job(self) -> None:
+        idx = self.query_one("#jobs_table", DataTable).cursor_row
+        if idx is None or not (0 <= idx < len(self.jobs)):
+            return
+        job = self.jobs[idx]
+        if job.status == jobs.Status.QUEUED:
+            job.status = jobs.Status.CANCELLED
+            job.detail = "cancelled"
+        elif job.status == jobs.Status.RUNNING:
+            job.status = jobs.Status.CANCELLED
+            job.detail = "cancelled"
+            if self._proc is not None:
+                self._proc.terminate()
+        else:
+            return
+        self._save()
         self._refresh_jobs()
 
     def _job_log(self, job: jobs.Job, line: str) -> None:
@@ -285,12 +387,19 @@ class ModelBrowser(App):
         if job.id == self.displayed_job_id:
             self.query_one("#job_log", RichLog).write(line)
 
+    def _tick(self) -> None:
+        if any(j.status == jobs.Status.RUNNING for j in self.jobs):
+            self._refresh_jobs()  # refresh the live elapsed time
+
     def _refresh_jobs(self) -> None:
         table = self.query_one("#jobs_table", DataTable)
         table.clear()
         for job in self.jobs:
-            tasks = job.tasks if len(job.tasks) <= 24 else job.tasks[:21] + "..."
-            table.add_row(_STATUS_GLYPH[job.status], job.model, tasks, job.detail)
+            if job.status == jobs.Status.RUNNING and job.started_at:
+                detail = f"running {_elapsed(time.time() - job.started_at)}"
+            else:
+                detail = job.detail
+            table.add_row(_STATUS_GLYPH[job.status], job.model, _tasks_display(job.tasks), detail)
 
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
         if event.control.id != "jobs_table":
