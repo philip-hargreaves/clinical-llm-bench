@@ -8,7 +8,7 @@ from typing import Optional
 import typer
 
 import clinical_llm_bench.runners  # noqa: F401  (imports populate the runner registry)
-from clinical_llm_bench import config, registry, results
+from clinical_llm_bench import config, discovery, registry, results
 
 app = typer.Typer(
     help="Configurable benchmark CLI for on-device (OpenVINO) clinical LLMs.",
@@ -16,6 +16,8 @@ app = typer.Typer(
 )
 list_app = typer.Typer(help="List models, task presets, or tracks.", no_args_is_help=True)
 app.add_typer(list_app, name="list")
+models_app = typer.Typer(help="Discover models on disk.", no_args_is_help=True)
+app.add_typer(models_app, name="models")
 
 CONFIG_OPT = typer.Option("bench.yaml", "--config", help="Path to bench.yaml.")
 
@@ -119,6 +121,36 @@ def list_tracks():
     """List the registered benchmark tracks."""
     for name in sorted(registry.RUNNERS):
         typer.echo(name)
+
+
+@models_app.command("scan")
+def models_scan(config_path: Path = CONFIG_OPT):
+    """Scan model_dirs for OpenVINO models."""
+    cfg = _load(config_path)
+    found = discovery.scan(cfg.model_dirs)
+    if not found:
+        dirs = ", ".join(cfg.model_dirs) or "(none configured)"
+        typer.echo(f"No models found in: {dirs}")
+        return
+    # match annotated models by path (yaml uses short aliases, discovery uses folder names)
+    alias_by_path = {str(Path(m.path)): name for name, m in cfg.models.items()}
+    for dm in found:
+        vocab = str(dm.vocab) if dm.vocab is not None else "?"
+        alias = alias_by_path.get(str(Path(dm.path)))
+        tag = f"  [bench.yaml: {alias}]" if alias else ""
+        typer.echo(f"{dm.name:24s} vocab={vocab:8s} {dm.arch or '':28s} {dm.path}{tag}")
+
+
+@models_app.command("dirs")
+def models_dirs(config_path: Path = CONFIG_OPT):
+    """Show the configured model directories."""
+    cfg = _load(config_path)
+    if not cfg.model_dirs:
+        typer.echo("No model_dirs configured in bench.yaml.")
+        return
+    for d in cfg.model_dirs:
+        missing = "" if Path(d).is_dir() else "  (missing)"
+        typer.echo(f"{d}{missing}")
 
 
 if __name__ == "__main__":

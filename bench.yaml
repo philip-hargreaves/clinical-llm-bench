@@ -9,6 +9,10 @@ defaults:
   num_fewshot: 0                # worked examples prepended per question (0 = zero-shot)
 
 
+# Directories scanned for OpenVINO models (vocab auto-read from each config.json).
+model_dirs:
+  - D:\models
+
 
 # Task presets - medical knowledge benchmarks
 task_presets:
@@ -26,7 +30,6 @@ task_presets:
 models:
   medgemma-27b:
     path: D:\models\medgemma-27b-text-it-int4-ov
-    vocab: 256000
     batch: 16
     gpu_large_allocations: true
     contaminated: [medqa_4options, medmcqa, pubmedqa]   # trained on these splits (arXiv:2507.05201)
@@ -34,6 +37,5 @@ models:
 
   med42-8b:
     path: D:\models\med42-8b-int4-ov
-    vocab: 128256
     contaminated: [medqa_4options, medmcqa, pubmedqa]
     role: baseline

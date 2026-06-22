@@ -6,6 +6,8 @@ from pathlib import Path
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
+from clinical_llm_bench import discovery
+
 log = logging.getLogger(__name__)
 
 AUTO_SAFE = "auto-safe"
@@ -29,7 +31,7 @@ class ModelConfig(BaseModel):
 
     name: str
     path: str
-    vocab: int = Field(gt=0)
+    vocab: int | None = Field(default=None, gt=0)  # auto-read from config.json when omitted
     role: str = "candidate"
     contaminated: list[str] = []
     batch: int | str = AUTO_SAFE
@@ -48,6 +50,7 @@ class BenchConfig(BaseModel):
     default_large_alloc: bool
     models: dict[str, ModelConfig]
     task_presets: dict[str, list[str]] = {}
+    model_dirs: list[str] = []  # directories scanned for OpenVINO models
 
 
 def safe_batch(vocab: int, max_seq: int, alloc_cap_bytes: int) -> int:
@@ -77,8 +80,9 @@ def load(path: str | Path = "bench.yaml") -> BenchConfig:
         name: ModelConfig(name=name, **{**inherited, **entry})
         for name, entry in (raw.get("models") or {}).items()
     }
-    if not models:
-        raise ValueError(f"{path}: 'models' section is missing or empty")
+    model_dirs = [str(d) for d in (raw.get("model_dirs") or [])]
+    if not models and not model_dirs:
+        raise ValueError(f"{path}: need at least one of 'models' or 'model_dirs'")
 
     return BenchConfig(
         device=defaults["device"],
@@ -90,16 +94,43 @@ def load(path: str | Path = "bench.yaml") -> BenchConfig:
         default_large_alloc=defaults["gpu_large_allocations"],
         models=models,
         task_presets=raw.get("task_presets") or {},
+        model_dirs=model_dirs,
     )
 
 
 def get_model(cfg: BenchConfig, name: str) -> ModelConfig:
-    """Look up a model by name"""
-    try:
-        return cfg.models[name]
-    except KeyError:
-        available = ", ".join(sorted(cfg.models)) or "(none)"
-        raise KeyError(f"unknown model '{name}'. Available: {available}") from None
+    """Look up a model by name; fall back to discovery, and resolve vocab from disk."""
+    if name in cfg.models:
+        return _resolve_vocab(cfg.models[name])
+
+    discovered = {dm.name: dm for dm in discovery.scan(cfg.model_dirs)}
+    if name in discovered:
+        dm = discovered[name]
+        return _resolve_vocab(
+            ModelConfig(
+                name=dm.name,
+                path=dm.path,
+                vocab=dm.vocab,
+                batch=cfg.default_batch,
+                gpu_large_allocations=cfg.default_large_alloc,
+            )
+        )
+
+    available = ", ".join(sorted(set(cfg.models) | set(discovered))) or "(none)"
+    raise KeyError(f"unknown model '{name}'. Available: {available}")
+
+
+def _resolve_vocab(model: ModelConfig) -> ModelConfig:
+    """Fill vocab from the model's config.json when not set in bench.yaml."""
+    if model.vocab is not None:
+        return model
+    vocab = discovery.read_vocab(model.path)
+    if vocab is None:
+        raise ValueError(
+            f"model '{model.name}': no vocab in bench.yaml and none readable from "
+            f"{model.path}\\config.json"
+        )
+    return model.model_copy(update={"vocab": vocab})
 
 
 def resolve_tasks(cfg: BenchConfig, spec: str | list[str]) -> list[str]:
