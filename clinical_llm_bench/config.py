@@ -18,6 +18,7 @@ _DEFAULTS = {
     "alloc_cap_bytes": 4_294_959_104,
     "gpu_large_allocations": False,
     "max_seq": 1100,
+    "num_fewshot": 0,
 }
 
 
@@ -42,6 +43,7 @@ class BenchConfig(BaseModel):
     results_dir: str
     max_seq: int = Field(gt=0)
     alloc_cap_bytes: int = Field(gt=0)
+    num_fewshot: int = Field(ge=0)
     default_batch: int | str
     default_large_alloc: bool
     models: dict[str, ModelConfig]
@@ -83,6 +85,7 @@ def load(path: str | Path = "bench.yaml") -> BenchConfig:
         results_dir=defaults["results_dir"],
         max_seq=defaults["max_seq"],
         alloc_cap_bytes=defaults["alloc_cap_bytes"],
+        num_fewshot=defaults["num_fewshot"],
         default_batch=defaults["batch"],
         default_large_alloc=defaults["gpu_large_allocations"],
         models=models,

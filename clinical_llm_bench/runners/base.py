@@ -6,11 +6,18 @@ from clinical_llm_bench.config import ModelConfig
 
 
 class Runner(ABC):
-    """A benchmark track. Subclass it, register with @runner(name), implement run()"""
+    """Abstract base for a benchmark track - tracks implement run() and register with @runner(name)"""
 
     name: str  # set by the @runner decorator
 
     @abstractmethod
-    def run(self, model: ModelConfig, tasks: list[str], batch: int, device: str) -> dict:
-        """Evaluate `model` on `tasks` at the given batch/device; return a results dict"""
+    def run(
+        self,
+        model: ModelConfig,
+        tasks: list[str],
+        batch: int,
+        device: str,
+        num_fewshot: int,
+    ) -> dict:
+        """Evaluate `model` on `tasks`; return a results dict"""
         ...
