@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "clinical-llm-bench"
 version = "0.1.0"
-description = "Benchmark CLI suit for on-device (OpenVINO) clinical LLMs "
+description = "Benchmark CLI suite for on-device (OpenVINO) clinical LLMs "
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
@@ -15,7 +15,8 @@ dependencies = [
     "optimum-intel[openvino]>=1.18",
     "openvino>=2024.3",
     "accelerate>=0.30",
-    "datasets<4",
+    "datasets<4",   # lm-eval needs <4: datasets 4.x removed script-based loading (breaks medqa etc.)
+    "pydantic>=2",
 ]
 
 # `bench` CLI command

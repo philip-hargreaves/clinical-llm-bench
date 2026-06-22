@@ -1,0 +1,38 @@
+# Defaults - applied to every run unless a model or a CLI flag overrides them.
+defaults:
+  device: GPU.0                 # iGPU
+  results_dir: ./results
+  batch: auto-safe              # an int, or "auto-safe" - largest batch under alloc cap
+  alloc_cap_bytes: 4_294_959_104
+  gpu_large_allocations: false  # true = lift the alloc cap
+  max_seq: 1100                 # longest expected context
+
+
+
+# Task presets - medical knowledge benchmarks
+task_presets:
+  med9:                         # Open Medical-LLM suite
+    [medqa_4options, medmcqa, pubmedqa,
+     mmlu_clinical_knowledge, mmlu_professional_medicine, mmlu_anatomy,
+     mmlu_college_medicine, mmlu_medical_genetics, mmlu_college_biology]
+  mmlu_med:                     # 6 MMLU-medical subjects
+    [mmlu_clinical_knowledge, mmlu_professional_medicine, mmlu_anatomy,
+     mmlu_college_medicine, mmlu_medical_genetics, mmlu_college_biology]
+  quick: [pubmedqa]             # smoke test (smallest, fastest)
+
+
+# Models - passed as `bench run <name>`
+models:
+  medgemma-27b:
+    path: D:\models\medgemma-27b-text-it-int4-ov
+    vocab: 256000
+    batch: 16
+    gpu_large_allocations: true
+    contaminated: [medqa_4options, medmcqa, pubmedqa]   # trained on these splits (arXiv:2507.05201)
+    role: incumbent
+
+  med42-8b:
+    path: D:\models\med42-8b-int4-ov
+    vocab: 128256
+    contaminated: [medqa_4options, medmcqa, pubmedqa]
+    role: baseline
