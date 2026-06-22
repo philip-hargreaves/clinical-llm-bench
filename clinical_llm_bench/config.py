@@ -108,6 +108,12 @@ def get_model(cfg: BenchConfig, name: str) -> ModelConfig:
     discovered = {dm.name: dm for dm in discovery.scan(cfg.model_dirs)}
     if name in discovered:
         dm = discovered[name]
+        # if a bench.yaml entry points at the same folder, use it - it carries the
+        # annotations (batch, gpu_large_allocations, contaminated) the bare folder lacks
+        yaml_by_path = {str(Path(m.path)): m for m in cfg.models.values()}
+        annotated = yaml_by_path.get(str(Path(dm.path)))
+        if annotated is not None:
+            return _resolve_vocab(annotated)
         return _resolve_vocab(
             ModelConfig(
                 name=dm.name,
